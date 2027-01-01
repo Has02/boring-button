@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
-from .models import Activity, FeedbackAction, InteractionRecord
+from .models import Activity, FeedbackAction, GeocodeResult, InteractionRecord
+from .places import haversine_km
 from .recommender import BanditState
 
 
@@ -32,6 +34,24 @@ CREATE TABLE IF NOT EXISTS activities (
 CREATE TABLE IF NOT EXISTS search_cache (
     cache_key TEXT PRIMARY KEY,
     place_ids_json TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fetched_areas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    radius_km REAL NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_fetched_areas_source_time
+    ON fetched_areas(source, fetched_at DESC);
+
+CREATE TABLE IF NOT EXISTS geocode_cache (
+    query_norm TEXT PRIMARY KEY,
+    results_json TEXT NOT NULL,
     fetched_at TEXT NOT NULL
 );
 
@@ -210,6 +230,112 @@ class Database:
                     fetched_at = excluded.fetched_at
                 """,
                 (cache_key, json.dumps(place_ids), _utc_now()),
+            )
+
+    def record_fetched_area(self, source: str, lat: float, lng: float, radius_km: float) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO fetched_areas (source, lat, lng, radius_km, fetched_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (source, lat, lng, radius_km, _utc_now()),
+            )
+
+    def is_area_covered(
+        self,
+        source: str,
+        lat: float,
+        lng: float,
+        radius_km: float,
+        ttl_hours: float = 168.0,
+    ) -> bool:
+        """Return True if a fresh fetched circle geometrically contains (lat, lng, radius_km)."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=ttl_hours)).isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT lat, lng, radius_km
+                FROM fetched_areas
+                WHERE source = ? AND fetched_at >= ?
+                ORDER BY id DESC
+                LIMIT 100
+                """,
+                (source, cutoff),
+            ).fetchall()
+
+        for row in rows:
+            center_dist = haversine_km(lat, lng, float(row["lat"]), float(row["lng"]))
+            if center_dist + radius_km <= float(row["radius_km"]) + 1e-6:
+                return True
+        return False
+
+    def get_nearby_activities(
+        self,
+        source: str,
+        lat: float,
+        lng: float,
+        radius_km: float,
+        ttl_hours: float = 168.0,
+    ) -> list[tuple[Activity, float]]:
+        """Query fresh cached activities within radius_km, returning (activity, age_seconds)."""
+        now = datetime.now(timezone.utc)
+        cutoff = (now - timedelta(hours=ttl_hours)).isoformat()
+        # Coarse bounding box in degrees (~111 km per degree of latitude)
+        lat_delta = (radius_km / 111.0) + 0.02
+        cos_lat = max(0.1, abs(math.cos(math.radians(lat))))
+        lng_delta = (radius_km / (111.0 * cos_lat)) + 0.02
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT payload_json, fetched_at
+                FROM activities
+                WHERE source = ?
+                  AND fetched_at >= ?
+                  AND lat BETWEEN ? AND ?
+                  AND lng BETWEEN ? AND ?
+                """,
+                (source, cutoff, lat - lat_delta, lat + lat_delta, lng - lng_delta, lng + lng_delta),
+            ).fetchall()
+
+        results: list[tuple[Activity, float]] = []
+        for row in rows:
+            act = Activity.model_validate_json(row["payload_json"])
+            dist = haversine_km(lat, lng, act.lat, act.lng)
+            if dist <= radius_km:
+                age_sec = (now - datetime.fromisoformat(row["fetched_at"])).total_seconds()
+                results.append((act.model_copy(update={"distance_km": round(dist, 2)}), age_sec))
+        return results
+
+    def get_cached_geocode(self, query: str, ttl_days: int = 30) -> list[GeocodeResult] | None:
+        key = " ".join(query.strip().lower().split())
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT results_json, fetched_at FROM geocode_cache WHERE query_norm = ?",
+                (key,),
+            ).fetchone()
+            if not row:
+                return None
+            fetched_at = datetime.fromisoformat(row["fetched_at"])
+            if datetime.now(timezone.utc) - fetched_at > timedelta(days=ttl_days):
+                return None
+            raw = json.loads(row["results_json"])
+            return [GeocodeResult.model_validate(item) for item in raw]
+
+    def save_geocode_cache(self, query: str, results: list[GeocodeResult]) -> None:
+        key = " ".join(query.strip().lower().split())
+        payload = json.dumps([item.model_dump() for item in results])
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO geocode_cache (query_norm, results_json, fetched_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(query_norm) DO UPDATE SET
+                    results_json = excluded.results_json,
+                    fetched_at = excluded.fetched_at
+                """,
+                (key, payload, _utc_now()),
             )
 
     def record_interaction(

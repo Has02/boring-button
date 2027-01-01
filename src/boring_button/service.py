@@ -14,7 +14,7 @@ from .models import (
     SuggestRequest,
     SuggestResponse,
 )
-from .places import DemoPlacesClient, GooglePlacesClient, duration_bucket, haversine_km
+from .places import DemoPlacesClient, GooglePlacesClient, evaluate_open_now, haversine_km
 from .recommender import ThompsonRecommender, extract_features
 
 
@@ -50,48 +50,59 @@ class BoringButtonService:
             self.provider = provider
             self.source_mode = "google_places" if settings.has_google_places_key else "demo"
         elif settings.has_google_places_key:
-            self.provider = GooglePlacesClient(settings.google_places_api_key)
+            self.provider = GooglePlacesClient(
+                settings.google_places_api_key,
+                nominatim_first=settings.boring_button_nominatim_first,
+            )
             self.source_mode = "google_places"
         else:
             self.provider = DemoPlacesClient()
             self.source_mode = "demo"
 
-    def _cache_key(self, lat: float, lng: float, radius_km: float, available_minutes: int) -> str:
-        return (
-            f"v2:{self.source_mode}:"
-            f"{round(lat, 3)}:{round(lng, 3)}:"
-            f"{round(radius_km, 1)}:{duration_bucket(available_minutes)}"
-        )
-
     async def _fetch_candidates(self, req: SuggestRequest) -> list[Activity]:
-        open_now_ttl_seconds = 900.0  # 15 minutes for live open_now accuracy
-        key = self._cache_key(req.lat, req.lng, req.radius_km, req.available_minutes)
-        ttl_hours = (
-            min(float(self.settings.boring_button_cache_ttl_hours), open_now_ttl_seconds / 3600.0)
-            if req.open_now_only
-            else float(self.settings.boring_button_cache_ttl_hours)
+        ttl_hours = float(self.settings.boring_button_cache_ttl_hours)
+        open_now_fallback_ttl_seconds = 900.0
+
+        # Spatial cache check: reuse SQLite activities if a fresh superset circle covers this request
+        covered = self.db.is_area_covered(
+            source=self.source_mode,
+            lat=req.lat,
+            lng=req.lng,
+            radius_km=req.radius_km,
+            ttl_hours=ttl_hours,
         )
-        cached = self.db.get_cached_search_with_age(key, ttl_hours=ttl_hours)
-        cache_age_seconds = 0.0
-        if cached is not None and len(cached[0]) > 0:
-            activities, cache_age_seconds = cached
-        else:
-            activities = await self.provider.search_nearby(
+        cached_with_age: list[tuple[Activity, float]] = []
+        if covered:
+            cached_with_age = self.db.get_nearby_activities(
+                source=self.source_mode,
                 lat=req.lat,
                 lng=req.lng,
                 radius_km=req.radius_km,
+                ttl_hours=ttl_hours,
+            )
+
+        if not covered:
+            # Fetch a superset radius so radius slider tweaks & nearby moves reuse this single call
+            fetch_radius_km = min(50.0, max(req.radius_km, self.settings.boring_button_min_fetch_radius_km))
+            fresh = await self.provider.search_nearby(
+                lat=req.lat,
+                lng=req.lng,
+                radius_km=fetch_radius_km,
                 available_minutes=req.available_minutes,
             )
-            if activities:
-                self.db.save_search_cache(key, activities)
+            if fresh:
+                self.db.upsert_activities(fresh)
+                self.db.record_fetched_area(self.source_mode, req.lat, req.lng, fetch_radius_km)
+            cached_with_age = [(act, 0.0) for act in fresh]
 
-        # Recompute exact distances and drop stale open_now flags older than 15 min
-        stale_open_status = cache_age_seconds > open_now_ttl_seconds
+        # Recompute exact distances and evaluate open_now locally from regularOpeningHours
         enriched: list[Activity] = []
-        for act in activities:
+        for act, age_seconds in cached_with_age:
             dist = round(haversine_km(req.lat, req.lng, act.lat, act.lng), 2)
             updates: dict[str, object] = {"distance_km": dist}
-            if stale_open_status:
+            if act.opening_periods is not None and act.utc_offset_minutes is not None:
+                updates["open_now"] = evaluate_open_now(act.opening_periods, act.utc_offset_minutes)
+            elif age_seconds > open_now_fallback_ttl_seconds and act.source != "demo":
                 updates["open_now"] = None
             enriched.append(act.model_copy(update=updates))
         return enriched
@@ -219,4 +230,10 @@ class BoringButtonService:
         return self.get_profile_stats(profile_id)
 
     async def geocode(self, query: str) -> list[GeocodeResult]:
-        return await self.provider.geocode(query)
+        cached = self.db.get_cached_geocode(query)
+        if cached is not None:
+            return cached
+        results = await self.provider.geocode(query)
+        if results:
+            self.db.save_geocode_cache(query, results)
+        return results

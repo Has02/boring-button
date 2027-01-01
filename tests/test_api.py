@@ -223,8 +223,9 @@ def test_strict_filtering_for_open_now_rating_and_duration(tmp_path: Path) -> No
                 )
             ]
 
-    svc2 = BoringButtonService(settings=settings, provider=ClosedOnlyProvider())
-    client2 = TestClient(create_app(settings=settings, service=svc2))
+    settings2 = Settings(google_places_api_key="", boring_button_db_path=str(tmp_path / "strict2.db"))
+    svc2 = BoringButtonService(settings=settings2, provider=ClosedOnlyProvider())
+    client2 = TestClient(create_app(settings=settings2, service=svc2))
     res2 = client2.post(
         "/api/suggest",
         json={
@@ -236,3 +237,77 @@ def test_strict_filtering_for_open_now_rating_and_duration(tmp_path: Path) -> No
         },
     )
     assert res2.status_code == 404
+
+
+def test_spatial_cache_reuse_and_geocode_caching(tmp_path: Path) -> None:
+    from boring_button.models import Activity, GeocodeResult
+    from boring_button.service import BoringButtonService
+
+    class CountingProvider:
+        def __init__(self) -> None:
+            self.search_calls: list[float] = []
+            self.geocode_calls: list[str] = []
+
+        async def search_nearby(self, lat: float, lng: float, radius_km: float, available_minutes: int) -> list[Activity]:
+            self.search_calls.append(radius_km)
+            return [
+                Activity(
+                    place_id="spatial_1",
+                    name="Neighborhood Cafe",
+                    lat=lat + 0.005,
+                    lng=lng + 0.005,
+                    rating=4.7,
+                    user_rating_count=400,
+                    bayesian_rating=4.65,
+                    vibes=["coffee_sweet"],
+                    estimated_duration_min=45,
+                    open_now=True,
+                    opening_periods=[{"open": {"day": 0, "hour": 0, "minute": 0}}],
+                    utc_offset_minutes=-480,
+                    source="google_places",
+                )
+            ]
+
+        async def geocode(self, query: str) -> list[GeocodeResult]:
+            self.geocode_calls.append(query)
+            return [GeocodeResult(name="Austin", address="Austin, TX", lat=30.2672, lng=-97.7431)]
+
+    provider = CountingProvider()
+    settings = Settings(
+        google_places_api_key="fake-key",
+        boring_button_db_path=str(tmp_path / "spatial.db"),
+        boring_button_min_fetch_radius_km=10.0,
+    )
+    svc = BoringButtonService(settings=settings, provider=provider)
+    client = TestClient(create_app(settings=settings, service=svc))
+
+    # First call at 5 km should fetch superset 10 km once
+    r1 = client.post(
+        "/api/suggest",
+        json={"lat": 37.7749, "lng": -122.4194, "radius_km": 5.0, "available_minutes": 60, "open_now_only": True},
+    )
+    assert r1.status_code == 200
+    assert provider.search_calls == [10.0]
+
+    # Tweaking radius (3 km, 8 km), time (30m, 180m), or moving ~1.5 km inside the 10 km circle -> 0 new API calls
+    for payload in [
+        {"lat": 37.7749, "lng": -122.4194, "radius_km": 3.0, "available_minutes": 30, "open_now_only": True},
+        {"lat": 37.7749, "lng": -122.4194, "radius_km": 8.0, "available_minutes": 180, "open_now_only": True},
+        {"lat": 37.7850, "lng": -122.4150, "radius_km": 5.0, "available_minutes": 90, "open_now_only": True},
+    ]:
+        r = client.post("/api/suggest", json=payload)
+        assert r.status_code == 200
+    assert len(provider.search_calls) == 1
+
+    # Expanding radius outside the 10 km circle triggers a new fetch at 20 km
+    r_big = client.post(
+        "/api/suggest",
+        json={"lat": 37.7749, "lng": -122.4194, "radius_km": 20.0, "available_minutes": 120},
+    )
+    assert r_big.status_code == 200
+    assert provider.search_calls == [10.0, 20.0]
+
+    # Geocode caching normalizes whitespace and case
+    assert client.get("/api/geocode", params={"q": "Austin"}).status_code == 200
+    assert client.get("/api/geocode", params={"q": "  austin  "}).status_code == 200
+    assert len(provider.geocode_calls) == 1
