@@ -206,6 +206,9 @@ async function pressBoringButton() {
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: "Request failed" }));
+      state.currentActivity = null;
+      els.resultCard.classList.add("hidden");
+      els.emptyState.classList.remove("hidden");
       els.statusLine.textContent = err.detail || "Could not find a match.";
       return;
     }
