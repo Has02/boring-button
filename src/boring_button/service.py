@@ -62,6 +62,22 @@ class BoringButtonService:
     async def _fetch_candidates(self, req: SuggestRequest) -> list[Activity]:
         ttl_hours = float(self.settings.boring_button_cache_ttl_hours)
         open_now_fallback_ttl_seconds = 900.0
+        query_radius_km = min(50.0, max(req.radius_km, self.settings.boring_button_min_fetch_radius_km))
+
+        # Demo Mode is free and synthesizes venues around the requested coordinates, so skip spatial cache reuse
+        if self.source_mode == "demo":
+            fresh = await self.provider.search_nearby(
+                lat=req.lat,
+                lng=req.lng,
+                radius_km=query_radius_km,
+                available_minutes=req.available_minutes,
+            )
+            if fresh:
+                self.db.upsert_activities(fresh)
+            return [
+                act.model_copy(update={"distance_km": round(haversine_km(req.lat, req.lng, act.lat, act.lng), 2)})
+                for act in fresh
+            ]
 
         # Spatial cache check: reuse SQLite activities if a fresh superset circle covers this request
         covered = self.db.is_area_covered(
@@ -83,7 +99,7 @@ class BoringButtonService:
 
         if not covered:
             # Fetch a superset radius so radius slider tweaks & nearby moves reuse this single call
-            fetch_radius_km = min(50.0, max(req.radius_km, self.settings.boring_button_min_fetch_radius_km))
+            fetch_radius_km = query_radius_km
             fresh = await self.provider.search_nearby(
                 lat=req.lat,
                 lng=req.lng,

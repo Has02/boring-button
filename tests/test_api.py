@@ -311,3 +311,21 @@ def test_spatial_cache_reuse_and_geocode_caching(tmp_path: Path) -> None:
     assert client.get("/api/geocode", params={"q": "Austin"}).status_code == 200
     assert client.get("/api/geocode", params={"q": "  austin  "}).status_code == 200
     assert len(provider.geocode_calls) == 1
+
+
+def test_demo_mode_handles_nearby_location_moves(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    # First press at point A
+    r1 = client.post(
+        "/api/suggest",
+        json={"lat": 37.7749, "lng": -122.4194, "radius_km": 5.0, "available_minutes": 90},
+    )
+    assert r1.status_code == 200
+
+    # Move ~6 km away and search with a tight 2 km radius (must generate venues around new point, not 404)
+    r2 = client.post(
+        "/api/suggest",
+        json={"lat": 37.8289, "lng": -122.4194, "radius_km": 2.0, "available_minutes": 90},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["activity"]["distance_km"] <= 2.0
