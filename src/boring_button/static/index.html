@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Boring Button — Find Something Good Nearby</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23ef4444'/%3E%3Ccircle cx='12' cy='11' r='4' fill='%23ffffff' fill-opacity='0.35'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="page-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span class="brand-name">Boring Button</span>
+      </div>
+      <div class="topbar-actions">
+        <span id="source-badge" class="source-badge" title="Data source">Loading…</span>
+        <button id="profile-toggle" class="ghost-btn" type="button">
+          <span>Taste Profile</span>
+          <span id="interaction-count" class="count-pill">0</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="main-grid">
+      <section class="hero-panel">
+        <div class="hero-copy">
+          <h1>Bored? Press once.<br /><em>Go do something good.</em></h1>
+          <p class="subtitle">
+            Picks one highly-rated spot near you that fits your time window — and learns your taste every time you press.
+          </p>
+        </div>
+
+        <div class="controls-card">
+          <div class="control-row location-row">
+            <label for="location-input" class="control-label">Location</label>
+            <div class="location-input-wrap">
+              <input
+                id="location-input"
+                type="text"
+                placeholder="City, neighborhood, or address…"
+                autocomplete="off"
+              />
+              <button id="search-loc-btn" class="small-btn" type="button">Set</button>
+              <button id="gps-btn" class="small-btn accent-outline" type="button" title="Use browser geolocation">
+                Near Me
+              </button>
+            </div>
+            <div id="location-meta" class="control-hint">San Francisco, CA (37.775, -122.419)</div>
+            <div id="geocode-results" class="geocode-dropdown hidden"></div>
+          </div>
+
+          <div class="control-row">
+            <div class="control-header">
+              <label class="control-label">Time you have</label>
+              <span id="time-display" class="control-value">1.5 hours</span>
+            </div>
+            <div class="chip-group" id="time-chips">
+              <button type="button" class="chip" data-minutes="30">30m</button>
+              <button type="button" class="chip" data-minutes="60">1h</button>
+              <button type="button" class="chip active" data-minutes="90">1.5h</button>
+              <button type="button" class="chip" data-minutes="150">2.5h</button>
+              <button type="button" class="chip" data-minutes="240">4h+</button>
+            </div>
+          </div>
+
+          <div class="two-col-controls">
+            <div class="control-row">
+              <div class="control-header">
+                <label for="radius-slider" class="control-label">Search radius</label>
+                <span id="radius-display" class="control-value">5 km (3.1 mi)</span>
+              </div>
+              <input id="radius-slider" type="range" min="1" max="30" step="1" value="5" />
+            </div>
+
+            <div class="control-row">
+              <div class="control-header">
+                <label for="adventure-slider" class="control-label">Surprise factor</label>
+                <span id="adventure-display" class="control-value">Balanced</span>
+              </div>
+              <input id="adventure-slider" type="range" min="0" max="100" step="5" value="35" />
+            </div>
+          </div>
+
+          <div class="filter-footer">
+            <div class="inline-filter">
+              <label for="min-rating-select">Min rating</label>
+              <select id="min-rating-select">
+                <option value="3.8">3.8★+</option>
+                <option value="4.0" selected>4.0★+</option>
+                <option value="4.3">4.3★+</option>
+                <option value="4.6">4.6★+</option>
+              </select>
+            </div>
+            <label class="toggle-label">
+              <input id="open-now-toggle" type="checkbox" />
+              <span>Open now only</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="button-stage">
+          <div class="button-base">
+            <button id="boring-btn" class="boring-btn" type="button" aria-label="Press the Boring Button">
+              <span class="btn-gloss"></span>
+              <span id="boring-btn-label" class="btn-text">I'M BORED</span>
+              <span class="btn-subtext">PRESS FOR AN IDEA</span>
+            </button>
+          </div>
+          <p id="status-line" class="status-line"></p>
+        </div>
+      </section>
+
+      <section class="result-panel">
+        <div id="empty-state" class="empty-card">
+          <div class="empty-orb"></div>
+          <h2>Your next move appears here</h2>
+          <p>
+            Hit the button to pull a vetted spot within your radius and time budget. Give quick feedback so the
+            recommender dials in what you actually enjoy.
+          </p>
+          <div class="phase-note">
+            <span class="phase-tag">Phase 1</span>
+            Personal Thompson Sampling recommender · Profiles stored locally for future 2-person matching
+          </div>
+        </div>
+
+        <article id="result-card" class="result-card hidden">
+          <div class="result-top-meta">
+            <span id="res-category" class="pill pill-category">Museum</span>
+            <span id="res-price" class="pill pill-muted">$$</span>
+            <span id="res-open" class="pill pill-open hidden">Open now</span>
+            <span id="res-source" class="pill pill-demo hidden">Demo</span>
+          </div>
+
+          <h2 id="res-name" class="result-title">Place Name</h2>
+
+          <div class="result-metrics">
+            <div class="metric">
+              <span class="metric-label">Rating</span>
+              <span id="res-rating" class="metric-val">4.8 ★ (1,240)</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Distance</span>
+              <span id="res-distance" class="metric-val">1.4 km</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Est. Time</span>
+              <span id="res-duration" class="metric-val">~90 min</span>
+            </div>
+          </div>
+
+          <p id="res-summary" class="result-summary"></p>
+          <p id="res-address" class="result-address"></p>
+
+          <div class="reasons-box">
+            <div class="reasons-title">Why the button picked this</div>
+            <ul id="res-reasons" class="reasons-list"></ul>
+          </div>
+
+          <div class="feedback-grid">
+            <button id="fb-lets-go" class="fb-btn fb-primary" type="button">
+              Let's Go
+            </button>
+            <button id="fb-save" class="fb-btn fb-secondary" type="button">
+              Save Idea
+            </button>
+            <button id="fb-skip" class="fb-btn fb-neutral" type="button">
+              Try Another
+            </button>
+            <button id="fb-dislike" class="fb-btn fb-danger" type="button">
+              Not My Vibe
+            </button>
+          </div>
+
+          <div class="external-links">
+            <a id="res-maps-link" href="#" target="_blank" rel="noopener noreferrer" class="ext-link">
+              Open in Google Maps ↗
+            </a>
+            <a id="res-web-link" href="#" target="_blank" rel="noopener noreferrer" class="ext-link hidden">
+              Website ↗
+            </a>
+            <span id="res-pool-meta" class="pool-meta"></span>
+          </div>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <!-- Taste Profile Drawer -->
+  <aside id="profile-drawer" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-backdrop" id="drawer-backdrop"></div>
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <h3>Your Taste Profile</h3>
+          <p class="drawer-sub">Learned live by Thompson Sampling</p>
+        </div>
+        <button id="drawer-close" class="icon-close" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="drawer-section">
+        <h4>Top Vibe Affinities</h4>
+        <div id="vibe-bars" class="vibe-bars"></div>
+      </div>
+
+      <div class="drawer-section">
+        <h4>Recent Feedback</h4>
+        <ul id="history-list" class="history-list"></ul>
+      </div>
+
+      <div class="drawer-footer">
+        <button id="reset-profile-btn" class="danger-outline-btn" type="button">
+          Reset Taste Profile
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
