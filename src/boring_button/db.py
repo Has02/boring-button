@@ -96,6 +96,10 @@ class Database:
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            # Migrate existing fetched_areas tables created before is_capped was added
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(fetched_areas)").fetchall()}
+            if "is_capped" not in cols:
+                conn.execute("ALTER TABLE fetched_areas ADD COLUMN is_capped INTEGER NOT NULL DEFAULT 0")
             # Ensure default profile exists
             now = _utc_now()
             conn.execute(
