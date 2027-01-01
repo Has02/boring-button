@@ -110,7 +110,6 @@ class BoringButtonService:
             enforce_radius: bool = True,
             enforce_rating: bool = True,
             enforce_time: bool = True,
-            enforce_open: bool = True,
             enforce_exclude: bool = True,
         ) -> list[Activity]:
             out: list[Activity] = []
@@ -119,16 +118,16 @@ class BoringButtonService:
                     continue
                 if enforce_radius and act.distance_km is not None and act.distance_km > req.radius_km:
                     continue
-                if enforce_rating and act.rating is not None and act.rating < req.min_rating:
+                if req.open_now_only and act.open_now is not True:
                     continue
-                if enforce_open and req.open_now_only and act.open_now is False:
+                if enforce_rating and req.min_rating > 0 and (act.rating is None or act.rating < req.min_rating):
                     continue
-                if enforce_time and act.estimated_duration_min > int(req.available_minutes * 1.25):
+                if enforce_time and act.estimated_duration_min > req.available_minutes:
                     continue
                 out.append(act)
             return out
 
-        # Progressive relaxation so pressing the button almost always gives a good answer
+        # Progressive relaxation while always honoring open_now_only when requested
         filtered = _filter(candidates)
         if not filtered:
             filtered = _filter(candidates, enforce_time=False)
@@ -142,10 +141,11 @@ class BoringButtonService:
                 enforce_radius=False,
                 enforce_time=False,
                 enforce_rating=False,
-                enforce_open=False,
                 enforce_exclude=False,
             )
         if not filtered:
+            if req.open_now_only:
+                raise NoCandidatesError("No open places matched your filters right now.")
             raise NoCandidatesError("No activities matched your filters. Try expanding the search radius.")
 
         penalties = self.db.get_recent_penalties(req.profile_id)

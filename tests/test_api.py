@@ -111,3 +111,128 @@ def test_create_second_profile_and_geocode(tmp_path: Path) -> None:
     results = geo.json()
     assert len(results) >= 1
     assert "Austin" in results[0]["name"]
+
+
+def test_strict_filtering_for_open_now_rating_and_duration(tmp_path: Path) -> None:
+    from boring_button.models import Activity, GeocodeResult
+    from boring_button.service import BoringButtonService
+
+    class StaticProvider:
+        async def search_nearby(self, lat: float, lng: float, radius_km: float, available_minutes: int) -> list[Activity]:
+            return [
+                Activity(
+                    place_id="closed_great",
+                    name="Closed Spot",
+                    lat=lat,
+                    lng=lng,
+                    rating=4.9,
+                    user_rating_count=1000,
+                    bayesian_rating=4.88,
+                    vibes=["arts_culture"],
+                    estimated_duration_min=60,
+                    open_now=False,
+                ),
+                Activity(
+                    place_id="unknown_hours",
+                    name="Unknown Hours Spot",
+                    lat=lat,
+                    lng=lng,
+                    rating=4.9,
+                    user_rating_count=1000,
+                    bayesian_rating=4.88,
+                    vibes=["arts_culture"],
+                    estimated_duration_min=60,
+                    open_now=None,
+                ),
+                Activity(
+                    place_id="unrated_open",
+                    name="Unrated Open Spot",
+                    lat=lat,
+                    lng=lng,
+                    rating=None,
+                    user_rating_count=0,
+                    bayesian_rating=4.1,
+                    vibes=["coffee_sweet"],
+                    estimated_duration_min=45,
+                    open_now=True,
+                ),
+                Activity(
+                    place_id="overlong_open",
+                    name="Overlong Open Spot",
+                    lat=lat,
+                    lng=lng,
+                    rating=4.9,
+                    user_rating_count=2000,
+                    bayesian_rating=4.89,
+                    vibes=["games_active"],
+                    estimated_duration_min=105,
+                    open_now=True,
+                ),
+                Activity(
+                    place_id="fitting_open",
+                    name="Perfect Fit Spot",
+                    lat=lat,
+                    lng=lng,
+                    rating=4.5,
+                    user_rating_count=500,
+                    bayesian_rating=4.48,
+                    vibes=["coffee_sweet"],
+                    estimated_duration_min=60,
+                    open_now=True,
+                ),
+            ]
+
+        async def geocode(self, query: str) -> list[GeocodeResult]:
+            return []
+
+    settings = Settings(google_places_api_key="", boring_button_db_path=str(tmp_path / "strict.db"))
+    svc = BoringButtonService(settings=settings, provider=StaticProvider())
+    client = TestClient(create_app(settings=settings, service=svc))
+
+    # Strict pass must exclude closed, unknown-hours, unrated, and 105m (>90m) spots
+    res = client.post(
+        "/api/suggest",
+        json={
+            "lat": 37.7749,
+            "lng": -122.4194,
+            "radius_km": 5.0,
+            "available_minutes": 90,
+            "min_rating": 4.3,
+            "open_now_only": True,
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["activity"]["place_id"] == "fitting_open"
+    assert res.json()["candidates_considered"] == 1
+
+    # When only closed/unknown-hours spots exist and open_now_only=True, return 404 instead of a closed venue
+    class ClosedOnlyProvider(StaticProvider):
+        async def search_nearby(self, lat: float, lng: float, radius_km: float, available_minutes: int) -> list[Activity]:
+            return [
+                Activity(
+                    place_id="only_closed",
+                    name="Closed Venue",
+                    lat=lat,
+                    lng=lng,
+                    rating=4.9,
+                    user_rating_count=500,
+                    bayesian_rating=4.85,
+                    vibes=["food_drink"],
+                    estimated_duration_min=60,
+                    open_now=False,
+                )
+            ]
+
+    svc2 = BoringButtonService(settings=settings, provider=ClosedOnlyProvider())
+    client2 = TestClient(create_app(settings=settings, service=svc2))
+    res2 = client2.post(
+        "/api/suggest",
+        json={
+            "lat": 37.78,
+            "lng": -122.42,
+            "radius_km": 5.0,
+            "available_minutes": 90,
+            "open_now_only": True,
+        },
+    )
+    assert res2.status_code == 404
