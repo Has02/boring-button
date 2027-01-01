@@ -169,7 +169,9 @@ class Database:
                 return None
             return Activity.model_validate_json(row["payload_json"])
 
-    def get_cached_search(self, cache_key: str, ttl_hours: int = 24) -> list[Activity] | None:
+    def get_cached_search_with_age(
+        self, cache_key: str, ttl_hours: float = 24.0
+    ) -> tuple[list[Activity], float] | None:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT place_ids_json, fetched_at FROM search_cache WHERE cache_key = ?",
@@ -178,17 +180,22 @@ class Database:
             if not row:
                 return None
             fetched_at = datetime.fromisoformat(row["fetched_at"])
-            if datetime.now(timezone.utc) - fetched_at > timedelta(hours=ttl_hours):
+            age_seconds = (datetime.now(timezone.utc) - fetched_at).total_seconds()
+            if age_seconds > timedelta(hours=ttl_hours).total_seconds():
                 return None
             place_ids: list[str] = json.loads(row["place_ids_json"])
             if not place_ids:
-                return []
+                return [], age_seconds
             placeholders = ",".join("?" for _ in place_ids)
             act_rows = conn.execute(
                 f"SELECT payload_json FROM activities WHERE place_id IN ({placeholders})",
                 place_ids,
             ).fetchall()
-            return [Activity.model_validate_json(r["payload_json"]) for r in act_rows]
+            return [Activity.model_validate_json(r["payload_json"]) for r in act_rows], age_seconds
+
+    def get_cached_search(self, cache_key: str, ttl_hours: float = 24.0) -> list[Activity] | None:
+        result = self.get_cached_search_with_age(cache_key, ttl_hours=ttl_hours)
+        return result[0] if result is not None else None
 
     def save_search_cache(self, cache_key: str, activities: list[Activity]) -> None:
         self.upsert_activities(activities)

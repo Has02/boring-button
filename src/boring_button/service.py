@@ -59,15 +59,22 @@ class BoringButtonService:
     def _cache_key(self, lat: float, lng: float, radius_km: float, available_minutes: int) -> str:
         return (
             f"{self.source_mode}:"
-            f"{round(lat, 2)}:{round(lng, 2)}:"
+            f"{round(lat, 3)}:{round(lng, 3)}:"
             f"{round(radius_km, 1)}:{duration_bucket(available_minutes)}"
         )
 
     async def _fetch_candidates(self, req: SuggestRequest) -> list[Activity]:
+        open_now_ttl_seconds = 900.0  # 15 minutes for live open_now accuracy
         key = self._cache_key(req.lat, req.lng, req.radius_km, req.available_minutes)
-        cached = self.db.get_cached_search(key, ttl_hours=self.settings.boring_button_cache_ttl_hours)
-        if cached is not None and len(cached) > 0:
-            activities = cached
+        ttl_hours = (
+            min(float(self.settings.boring_button_cache_ttl_hours), open_now_ttl_seconds / 3600.0)
+            if req.open_now_only
+            else float(self.settings.boring_button_cache_ttl_hours)
+        )
+        cached = self.db.get_cached_search_with_age(key, ttl_hours=ttl_hours)
+        cache_age_seconds = 0.0
+        if cached is not None and len(cached[0]) > 0:
+            activities, cache_age_seconds = cached
         else:
             activities = await self.provider.search_nearby(
                 lat=req.lat,
@@ -78,11 +85,15 @@ class BoringButtonService:
             if activities:
                 self.db.save_search_cache(key, activities)
 
-        # Recompute exact distances from the caller's coordinates
+        # Recompute exact distances and drop stale open_now flags older than 15 min
+        stale_open_status = cache_age_seconds > open_now_ttl_seconds
         enriched: list[Activity] = []
         for act in activities:
             dist = round(haversine_km(req.lat, req.lng, act.lat, act.lng), 2)
-            enriched.append(act.model_copy(update={"distance_km": dist}))
+            updates: dict[str, object] = {"distance_km": dist}
+            if stale_open_status:
+                updates["open_now"] = None
+            enriched.append(act.model_copy(update=updates))
         return enriched
 
     async def suggest(self, req: SuggestRequest) -> SuggestResponse:
