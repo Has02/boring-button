@@ -15,7 +15,9 @@ class Settings(BaseSettings):
     boring_button_db_path: str = "data/boring_button.db"
     boring_button_default_lat: float = 37.7749
     boring_button_default_lng: float = -122.4194
-    boring_button_cache_ttl_hours: int = 24
+    boring_button_cache_ttl_hours: int = 168  # 7 days; open_now is evaluated locally from regularOpeningHours
+    boring_button_min_fetch_radius_km: float = 10.0  # Superset fetch radius to avoid misses on slider tweaks
+    boring_button_nominatim_first: bool = True  # Use free OSM Nominatim before falling back to Google Text Search
 
     @property
     def has_google_places_key(self) -> bool:

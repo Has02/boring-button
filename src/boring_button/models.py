@@ -36,6 +36,8 @@ class Activity(BaseModel):
     vibes: list[str] = Field(default_factory=list)
     estimated_duration_min: int = 60
     open_now: bool | None = None
+    opening_periods: list[dict[str, Any]] | None = None
+    utc_offset_minutes: int | None = None
     summary: str | None = None
     google_maps_uri: str | None = None
     website_uri: str | None = None

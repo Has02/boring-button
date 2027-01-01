@@ -4,7 +4,7 @@ Press one button when you're bored to get a personalized, highly-rated local act
 
 ## Features (Phase 1)
 
-- **Google Places API (New) integration** (`places:searchNearby` + `places:searchText` geocoding) with multi-category querying, Bayesian-smoothed ratings (so a 4.8★ spot with 1,200 reviews beats a 5.0★ with 2 reviews), opening hours, price levels, and SQLite search caching.
+- **Google Places API (New) integration** (`places:searchNearby` + Nominatim-first geocoding) with cost-optimized **Enterprise-only field mask** (no Atmosphere SKU fields), **single-call** unified category search, **spatial SQLite cache reuse** (superset radius with 7-day TTL), **local `regularOpeningHours` open-now evaluation**, Bayesian-smoothed ratings, and cached geocoding.
 - **Zero-key Demo Mode** when `GOOGLE_PLACES_API_KEY` is not set, so you can run and test the full UI and recommender immediately.
 - **Thompson Sampling Contextual Bandit recommender** (`src/boring_button/recommender.py`): learns your personal vibe/price/duration/distance preferences from quick feedback (`Let's Go`, `Save Idea`, `Try Another`, `Not My Vibe`), balances exploration vs. exploitation via the **Surprise factor** slider, and explains *why* each spot was picked.
 - **Phase 2 ready**: per-user posteriors are stored in SQLite (`profiles` table) and `ThompsonRecommender.rank_joint_candidates()` already implements Nash social welfare joint scoring for future 2-profile matching.

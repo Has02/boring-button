@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import math
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -12,6 +12,7 @@ from .models import Activity, GeocodeResult
 GOOGLE_NEARBY_URL = "https://places.googleapis.com/v1/places:searchNearby"
 GOOGLE_TEXT_SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
 
+# Enterprise SKU field mask (~$35/1k, avoids Enterprise + Atmosphere ~$40/1k by omitting editorialSummary)
 GOOGLE_FIELD_MASK = ",".join(
     [
         "places.id",
@@ -24,8 +25,8 @@ GOOGLE_FIELD_MASK = ",".join(
         "places.primaryType",
         "places.primaryTypeDisplayName",
         "places.types",
-        "places.currentOpeningHours",
-        "places.editorialSummary",
+        "places.regularOpeningHours",
+        "places.utcOffsetMinutes",
         "places.googleMapsUri",
         "places.websiteUri",
     ]
@@ -91,23 +92,76 @@ TYPE_METADATA: dict[str, tuple[list[str], int, str]] = {
     "spa": (["wellness_chill"], 120, "Spa"),
 }
 
-# Complementary type batches so searchNearby returns diverse categories rather than 20 cafes
-NEARBY_TYPE_BATCHES: dict[str, list[list[str]]] = {
-    "quick": [
-        ["coffee_shop", "cafe", "bakery", "ice_cream_shop", "tea_house", "dessert_shop"],
-        ["park", "book_store", "art_gallery", "historical_landmark", "library", "market"],
-    ],
-    "medium": [
-        ["museum", "art_gallery", "botanical_garden", "cultural_center", "historical_landmark", "tourist_attraction", "park"],
-        ["bowling_alley", "video_arcade", "comedy_club", "book_store", "coffee_shop", "spa"],
-        ["restaurant", "bar", "wine_bar", "cafe", "market"],
-    ],
-    "long": [
-        ["museum", "botanical_garden", "zoo", "aquarium", "hiking_area", "park", "tourist_attraction"],
-        ["movie_theater", "performing_arts_theater", "concert_hall", "comedy_club", "bowling_alley", "spa"],
-        ["restaurant", "wine_bar", "bar", "cafe", "book_store"],
-    ],
-}
+# Unified Table A type list (<=50 types) so one searchNearby call covers all time windows and vibes
+UNIFIED_ACTIVITY_TYPES: list[str] = [
+    "coffee_shop",
+    "cafe",
+    "bakery",
+    "ice_cream_shop",
+    "tea_house",
+    "park",
+    "botanical_garden",
+    "hiking_area",
+    "museum",
+    "art_gallery",
+    "cultural_center",
+    "historical_landmark",
+    "tourist_attraction",
+    "book_store",
+    "market",
+    "bowling_alley",
+    "video_arcade",
+    "comedy_club",
+    "movie_theater",
+    "performing_arts_theater",
+    "concert_hall",
+    "zoo",
+    "aquarium",
+    "spa",
+    "restaurant",
+    "wine_bar",
+    "bar",
+]
+
+
+def evaluate_open_now(
+    opening_periods: list[dict[str, Any]] | None,
+    utc_offset_minutes: int | None,
+    now_utc: datetime | None = None,
+) -> bool | None:
+    """Evaluate whether a venue is open right now from Google regularOpeningHours.periods."""
+    if not opening_periods or utc_offset_minutes is None:
+        return None
+
+    now = now_utc or datetime.now(timezone.utc)
+    local_dt = now + timedelta(minutes=utc_offset_minutes)
+    # Google day: 0=Sunday .. 6=Saturday; Python weekday(): 0=Monday .. 6=Sunday
+    google_day = (local_dt.weekday() + 1) % 7
+    now_min = google_day * 1440 + local_dt.hour * 60 + local_dt.minute
+
+    for period in opening_periods:
+        open_info = period.get("open")
+        if not isinstance(open_info, dict):
+            continue
+        close_info = period.get("close")
+        if close_info is None:
+            # Google represents 24/7 venues with an open period and no close key
+            return True
+        if not isinstance(close_info, dict):
+            continue
+
+        open_min = int(open_info.get("day", 0)) * 1440 + int(open_info.get("hour", 0)) * 60 + int(open_info.get("minute", 0))
+        close_min = int(close_info.get("day", 0)) * 1440 + int(close_info.get("hour", 0)) * 60 + int(close_info.get("minute", 0))
+
+        if open_min <= close_min:
+            if open_min <= now_min < close_min:
+                return True
+        else:
+            # Wraps across Saturday night -> Sunday morning
+            if now_min >= open_min or now_min < close_min:
+                return True
+
+    return False
 
 
 def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -182,8 +236,18 @@ def parse_google_place(raw: dict[str, Any], origin_lat: float, origin_lng: float
     price_str = raw.get("priceLevel") or ""
     price_level = PRICE_LEVEL_MAP.get(price_str, 0)
 
-    opening = raw.get("currentOpeningHours") or {}
-    open_now = opening.get("openNow") if isinstance(opening, dict) else None
+    regular_opening = raw.get("regularOpeningHours") or {}
+    current_opening = raw.get("currentOpeningHours") or {}
+    opening_periods = regular_opening.get("periods") if isinstance(regular_opening, dict) else None
+    utc_offset_raw = raw.get("utcOffsetMinutes")
+    utc_offset_minutes = int(utc_offset_raw) if utc_offset_raw is not None else None
+
+    open_now = evaluate_open_now(opening_periods, utc_offset_minutes)
+    if open_now is None:
+        if isinstance(regular_opening, dict) and "openNow" in regular_opening:
+            open_now = regular_opening.get("openNow")
+        elif isinstance(current_opening, dict) and "openNow" in current_opening:
+            open_now = current_opening.get("openNow")
 
     summary = (raw.get("editorialSummary") or {}).get("text")
     dist_km = round(haversine_km(origin_lat, origin_lng, float(lat), float(lng)), 2)
@@ -204,6 +268,8 @@ def parse_google_place(raw: dict[str, Any], origin_lat: float, origin_lng: float
         vibes=vibes,
         estimated_duration_min=duration,
         open_now=open_now,
+        opening_periods=opening_periods,
+        utc_offset_minutes=utc_offset_minutes,
         summary=summary,
         google_maps_uri=raw.get("googleMapsUri"),
         website_uri=raw.get("websiteUri"),
@@ -220,10 +286,37 @@ def duration_bucket(available_minutes: int) -> str:
     return "long"
 
 
+async def nominatim_geocode(query: str, timeout: float = 6.0) -> list[GeocodeResult]:
+    """Free OpenStreetMap Nominatim geocoding to avoid paid Google Text Search calls."""
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(
+                "https://nominatim.openstreetmap.org/search",
+                params={"q": query, "format": "json", "limit": 5},
+                headers={"User-Agent": "boring-button/0.1"},
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                return [
+                    GeocodeResult(
+                        name=(row.get("display_name") or query).split(",")[0],
+                        address=row.get("display_name") or "",
+                        lat=float(row["lat"]),
+                        lng=float(row["lon"]),
+                    )
+                    for row in data
+                    if "lat" in row and "lon" in row
+                ]
+    except Exception:
+        pass
+    return []
+
+
 class GooglePlacesClient:
-    def __init__(self, api_key: str, timeout: float = 12.0) -> None:
+    def __init__(self, api_key: str, timeout: float = 12.0, nominatim_first: bool = True) -> None:
         self.api_key = api_key
         self.timeout = timeout
+        self.nominatim_first = nominatim_first
 
     async def search_nearby(
         self,
@@ -232,8 +325,7 @@ class GooglePlacesClient:
         radius_km: float,
         available_minutes: int,
     ) -> list[Activity]:
-        bucket = duration_bucket(available_minutes)
-        batches = NEARBY_TYPE_BATCHES[bucket]
+        # Single unified searchNearby call (vs. 2-3 parallel batches) cuts per-miss API cost by 50-67%
         radius_meters = float(min(max(radius_km * 1000.0, 500.0), 50000.0))
 
         headers = {
@@ -241,46 +333,36 @@ class GooglePlacesClient:
             "X-Goog-Api-Key": self.api_key,
             "X-Goog-FieldMask": GOOGLE_FIELD_MASK,
         }
-
-        async def _fetch_batch(client: httpx.AsyncClient, included_types: list[str]) -> list[dict[str, Any]]:
-            body = {
-                "includedTypes": included_types,
-                "maxResultCount": 20,
-                "rankPreference": "POPULARITY",
-                "locationRestriction": {
-                    "circle": {
-                        "center": {"latitude": lat, "longitude": lng},
-                        "radius": radius_meters,
-                    }
-                },
-            }
-            resp = await client.post(GOOGLE_NEARBY_URL, headers=headers, json=body)
-            resp.raise_for_status()
-            return resp.json().get("places") or []
+        body = {
+            "includedTypes": UNIFIED_ACTIVITY_TYPES,
+            "maxResultCount": 20,
+            "rankPreference": "POPULARITY",
+            "locationRestriction": {
+                "circle": {
+                    "center": {"latitude": lat, "longitude": lng},
+                    "radius": radius_meters,
+                }
+            },
+        }
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            results = await asyncio.gather(
-                *(_fetch_batch(client, batch) for batch in batches),
-                return_exceptions=True,
-            )
+            resp = await client.post(GOOGLE_NEARBY_URL, headers=headers, json=body)
+            resp.raise_for_status()
+            raw_places = resp.json().get("places") or []
 
         deduped: dict[str, Activity] = {}
-        first_error: Exception | None = None
-        for batch_result in results:
-            if isinstance(batch_result, Exception):
-                if first_error is None:
-                    first_error = batch_result
-                continue
-            for raw_place in batch_result:
-                parsed = parse_google_place(raw_place, lat, lng)
-                if parsed and parsed.place_id not in deduped:
-                    deduped[parsed.place_id] = parsed
-
-        if not deduped and first_error is not None:
-            raise first_error
+        for raw_place in raw_places:
+            parsed = parse_google_place(raw_place, lat, lng)
+            if parsed and parsed.place_id not in deduped:
+                deduped[parsed.place_id] = parsed
         return list(deduped.values())
 
     async def geocode(self, query: str) -> list[GeocodeResult]:
+        if self.nominatim_first:
+            osm_results = await nominatim_geocode(query)
+            if osm_results:
+                return osm_results
+
         headers = {
             "Content-Type": "application/json",
             "X-Goog-Api-Key": self.api_key,
@@ -597,26 +679,7 @@ class DemoPlacesClient:
         matches = [c for c in _DEMO_CITIES if q in c.name.lower() or q in c.address.lower()]
         if matches:
             return matches[:5]
-        # Try OpenStreetMap Nominatim for real city coordinates when online
-        try:
-            async with httpx.AsyncClient(timeout=6.0) as client:
-                resp = await client.get(
-                    "https://nominatim.openstreetmap.org/search",
-                    params={"q": query, "format": "json", "limit": 5},
-                    headers={"User-Agent": "boring-button/0.1"},
-                )
-                if resp.status_code == 200:
-                    data = resp.json()
-                    return [
-                        GeocodeResult(
-                            name=(row.get("display_name") or query).split(",")[0],
-                            address=row.get("display_name") or "",
-                            lat=float(row["lat"]),
-                            lng=float(row["lon"]),
-                        )
-                        for row in data
-                        if "lat" in row and "lon" in row
-                    ]
-        except Exception:
-            pass
+        osm_results = await nominatim_geocode(query)
+        if osm_results:
+            return osm_results
         return _DEMO_CITIES[:3]
