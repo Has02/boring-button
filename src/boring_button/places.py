@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import math
 from typing import Any
 
@@ -555,6 +556,7 @@ class DemoPlacesClient:
         # Anchor slightly rounded so place_ids stay stable across nearby presses
         anchor_lat = round(lat, 2)
         anchor_lng = round(lng, 2)
+        loc_hash = hashlib.sha256(f"{anchor_lat:.2f},{anchor_lng:.2f}".encode()).hexdigest()[:10]
         activities: list[Activity] = []
 
         for item in _DEMO_TEMPLATES:
@@ -563,7 +565,7 @@ class DemoPlacesClient:
             dist_km = round(haversine_km(lat, lng, p_lat, p_lng), 2)
             vibes, duration, label = infer_vibes_and_duration(item["primary_type"], [item["primary_type"]])
             bayes = compute_bayesian_rating(item["rating"], item["reviews"])
-            place_id = f"demo_{anchor_lat:.2f}_{anchor_lng:.2f}_{item['slug']}"
+            place_id = f"demo_{loc_hash}_{item['slug']}"
             activities.append(
                 Activity(
                     place_id=place_id,
