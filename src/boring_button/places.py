@@ -74,7 +74,7 @@ TYPE_METADATA: dict[str, tuple[list[str], int, str]] = {
     "observation_deck": (["landmarks_explore"], 55, "Observation Deck"),
     # Games, active & entertainment
     "bowling_alley": (["games_active", "social_hangout"], 105, "Bowling Alley"),
-    "arcade": (["games_active", "social_hangout"], 75, "Arcade"),
+    "video_arcade": (["games_active", "social_hangout"], 75, "Arcade"),
     "miniature_golf_course": (["games_active", "social_hangout"], 75, "Mini Golf"),
     "climbing_gym": (["games_active"], 110, "Climbing Gym"),
     "escape_room": (["games_active", "social_hangout"], 90, "Escape Room"),
@@ -98,7 +98,7 @@ NEARBY_TYPE_BATCHES: dict[str, list[list[str]]] = {
     ],
     "medium": [
         ["museum", "art_gallery", "botanical_garden", "cultural_center", "historical_landmark", "tourist_attraction", "park"],
-        ["bowling_alley", "arcade", "comedy_club", "book_store", "coffee_shop", "spa"],
+        ["bowling_alley", "video_arcade", "comedy_club", "book_store", "coffee_shop", "spa"],
         ["restaurant", "bar", "wine_bar", "cafe", "market"],
     ],
     "long": [
@@ -389,7 +389,7 @@ _DEMO_TEMPLATES: list[dict[str, Any]] = [
     {
         "slug": "arcade",
         "name": "Quarterback Retro Arcade",
-        "primary_type": "arcade",
+        "primary_type": "video_arcade",
         "rating": 4.6,
         "reviews": 730,
         "price_level": 1,
