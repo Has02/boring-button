@@ -130,6 +130,8 @@ class BoringButtonService:
         # Progressive relaxation while always honoring open_now_only when requested
         filtered = _filter(candidates)
         if not filtered:
+            filtered = _filter(candidates, enforce_rating=False)
+        if not filtered:
             filtered = _filter(candidates, enforce_time=False)
         if not filtered:
             filtered = _filter(candidates, enforce_time=False, enforce_rating=False)
