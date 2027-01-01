@@ -58,7 +58,7 @@ class BoringButtonService:
 
     def _cache_key(self, lat: float, lng: float, radius_km: float, available_minutes: int) -> str:
         return (
-            f"{self.source_mode}:"
+            f"v2:{self.source_mode}:"
             f"{round(lat, 3)}:{round(lng, 3)}:"
             f"{round(radius_km, 1)}:{duration_bucket(available_minutes)}"
         )

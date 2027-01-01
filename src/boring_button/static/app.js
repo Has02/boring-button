@@ -385,6 +385,9 @@ function useBrowserLocation() {
 }
 
 function toggleDrawer(open) {
+  if (!open && els.profileDrawer.contains(document.activeElement)) {
+    els.profileToggle.focus();
+  }
   els.profileDrawer.classList.toggle("hidden", !open);
   els.profileDrawer.setAttribute("aria-hidden", String(!open));
   if (open) loadProfile();
