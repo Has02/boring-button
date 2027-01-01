@@ -563,7 +563,7 @@ class DemoPlacesClient:
             dist_km = round(haversine_km(lat, lng, p_lat, p_lng), 2)
             vibes, duration, label = infer_vibes_and_duration(item["primary_type"], [item["primary_type"]])
             bayes = compute_bayesian_rating(item["rating"], item["reviews"])
-            place_id = f"demo_{item['slug']}"
+            place_id = f"demo_{anchor_lat:.2f}_{anchor_lng:.2f}_{item['slug']}"
             activities.append(
                 Activity(
                     place_id=place_id,

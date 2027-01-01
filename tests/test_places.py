@@ -55,7 +55,9 @@ def test_parse_google_place_extracts_fields() -> None:
 @pytest.mark.asyncio
 async def test_demo_places_client_returns_anchored_activities() -> None:
     client = DemoPlacesClient()
-    results = await client.search_nearby(lat=40.7128, lng=-74.0060, radius_km=10.0, available_minutes=90)
-    assert len(results) >= 15
-    assert all(a.source == "demo" for a in results)
-    assert all(a.distance_km is not None for a in results)
+    nyc = await client.search_nearby(lat=40.7128, lng=-74.0060, radius_km=10.0, available_minutes=90)
+    sf = await client.search_nearby(lat=37.7749, lng=-122.4194, radius_km=10.0, available_minutes=90)
+    assert len(nyc) >= 15
+    assert all(a.source == "demo" for a in nyc)
+    assert all(a.distance_km is not None for a in nyc)
+    assert {a.place_id for a in nyc}.isdisjoint({a.place_id for a in sf})
