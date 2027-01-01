@@ -89,11 +89,12 @@ class BoringButtonService:
         )
         cached_with_age: list[tuple[Activity, float]] = []
         if covered:
+            # Query using the same superset radius as a fresh fetch so suggest()'s radius fallback behaves identically
             cached_with_age = self.db.get_nearby_activities(
                 source=self.source_mode,
                 lat=req.lat,
                 lng=req.lng,
-                radius_km=req.radius_km,
+                radius_km=query_radius_km,
                 ttl_hours=ttl_hours,
             )
 

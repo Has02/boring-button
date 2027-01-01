@@ -329,3 +329,52 @@ def test_demo_mode_handles_nearby_location_moves(tmp_path: Path) -> None:
     )
     assert r2.status_code == 200
     assert r2.json()["activity"]["distance_km"] <= 2.0
+
+
+def test_radius_fallback_consistent_between_first_and_cached_press(tmp_path: Path) -> None:
+    from boring_button.models import Activity, GeocodeResult
+    from boring_button.service import BoringButtonService
+
+    class FarPlaceProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def search_nearby(self, lat: float, lng: float, radius_km: float, available_minutes: int) -> list[Activity]:
+            self.calls += 1
+            # Single venue ~5.5 km away (outside req.radius_km=3.0, inside min_fetch_radius_km=10.0)
+            return [
+                Activity(
+                    place_id="far_1",
+                    name="Worth The Drive",
+                    lat=lat + 0.05,
+                    lng=lng,
+                    rating=4.8,
+                    user_rating_count=800,
+                    bayesian_rating=4.77,
+                    vibes=["arts_culture"],
+                    estimated_duration_min=60,
+                    open_now=True,
+                    source="google_places",
+                )
+            ]
+
+        async def geocode(self, query: str) -> list[GeocodeResult]:
+            return []
+
+    provider = FarPlaceProvider()
+    settings = Settings(
+        google_places_api_key="fake-key",
+        boring_button_db_path=str(tmp_path / "fallback.db"),
+        boring_button_min_fetch_radius_km=10.0,
+    )
+    svc = BoringButtonService(settings=settings, provider=provider)
+    client = TestClient(create_app(settings=settings, service=svc))
+
+    payload = {"lat": 37.7749, "lng": -122.4194, "radius_km": 3.0, "available_minutes": 90}
+    r1 = client.post("/api/suggest", json=payload)
+    r2 = client.post("/api/suggest", json=payload)
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert r1.json()["activity"]["place_id"] == "far_1"
+    assert r2.json()["activity"]["place_id"] == "far_1"
+    assert provider.calls == 1
