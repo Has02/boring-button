@@ -130,13 +130,23 @@ function renderProfileDrawer(profile) {
       const normalized = Math.max(8, Math.min(100, Math.round(((v.score + maxAbs) / (2 * maxAbs)) * 100)));
       const row = document.createElement("div");
       row.className = "vibe-row";
-      row.innerHTML = `
-        <div class="vibe-row-top">
-          <span>${v.label}</span>
-          <span>${v.score >= 0 ? "+" : ""}${v.score.toFixed(2)}</span>
-        </div>
-        <div class="vibe-track"><div class="vibe-fill" style="width:${normalized}%"></div></div>
-      `;
+
+      const rowTop = document.createElement("div");
+      rowTop.className = "vibe-row-top";
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = v.label;
+      const scoreSpan = document.createElement("span");
+      scoreSpan.textContent = `${v.score >= 0 ? "+" : ""}${v.score.toFixed(2)}`;
+      rowTop.append(labelSpan, scoreSpan);
+
+      const track = document.createElement("div");
+      track.className = "vibe-track";
+      const fill = document.createElement("div");
+      fill.className = "vibe-fill";
+      fill.style.width = `${normalized}%`;
+      track.appendChild(fill);
+
+      row.append(rowTop, track);
       els.vibeBars.appendChild(row);
     }
   }
@@ -154,13 +164,19 @@ function renderProfileDrawer(profile) {
     for (const item of profile.recent_history) {
       const li = document.createElement("li");
       li.className = "history-item";
-      li.innerHTML = `
-        <div>
-          <strong>${item.name}</strong>
-          <small>${item.primary_type_label}</small>
-        </div>
-        <span class="pill pill-muted">${labels[item.action] || item.action}</span>
-      `;
+
+      const info = document.createElement("div");
+      const strong = document.createElement("strong");
+      strong.textContent = item.name;
+      const small = document.createElement("small");
+      small.textContent = item.primary_type_label;
+      info.append(strong, small);
+
+      const badge = document.createElement("span");
+      badge.className = "pill pill-muted";
+      badge.textContent = labels[item.action] || item.action;
+
+      li.append(info, badge);
       els.historyList.appendChild(li);
     }
   }
@@ -320,7 +336,11 @@ async function searchLocation() {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "geocode-item";
-      btn.innerHTML = `<span>${item.name}</span><small>${item.address}</small>`;
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = item.name;
+      const addrSmall = document.createElement("small");
+      addrSmall.textContent = item.address;
+      btn.append(nameSpan, addrSmall);
       btn.addEventListener("click", () => {
         state.lat = item.lat;
         state.lng = item.lng;
