@@ -378,3 +378,82 @@ def test_radius_fallback_consistent_between_first_and_cached_press(tmp_path: Pat
     assert r1.json()["activity"]["place_id"] == "far_1"
     assert r2.json()["activity"]["place_id"] == "far_1"
     assert provider.calls == 1
+
+
+def test_capped_superset_refetches_sparse_subarea_once(tmp_path: Path) -> None:
+    from boring_button.models import Activity, GeocodeResult
+    from boring_button.service import BoringButtonService
+
+    class CappedProvider:
+        def __init__(self) -> None:
+            self.calls: list[tuple[float, float, float]] = []
+
+        async def search_nearby(self, lat: float, lng: float, radius_km: float, available_minutes: int) -> list[Activity]:
+            self.calls.append((lat, lng, radius_km))
+            if radius_km >= 10.0:
+                # 20 downtown places clustered at (37.7749, -122.4194), hitting Google's 20-result cap
+                return [
+                    Activity(
+                        place_id=f"dt_{i}",
+                        name=f"Downtown Spot {i}",
+                        lat=37.7749 + i * 0.0001,
+                        lng=-122.4194,
+                        rating=4.7,
+                        user_rating_count=500,
+                        bayesian_rating=4.67,
+                        vibes=["coffee_sweet"],
+                        estimated_duration_min=45,
+                        open_now=True,
+                        source="google_places",
+                    )
+                    for i in range(20)
+                ]
+            # Tight sub-area search returns local places (<20, uncapped)
+            return [
+                Activity(
+                    place_id="sub_1",
+                    name="Local Subarea Cafe",
+                    lat=lat,
+                    lng=lng,
+                    rating=4.8,
+                    user_rating_count=300,
+                    bayesian_rating=4.75,
+                    vibes=["coffee_sweet"],
+                    estimated_duration_min=45,
+                    open_now=True,
+                    source="google_places",
+                )
+            ]
+
+        async def geocode(self, query: str) -> list[GeocodeResult]:
+            return []
+
+    provider = CappedProvider()
+    settings = Settings(
+        google_places_api_key="fake-key",
+        boring_button_db_path=str(tmp_path / "capped.db"),
+        boring_button_min_fetch_radius_km=10.0,
+    )
+    svc = BoringButtonService(settings=settings, provider=provider)
+    client = TestClient(create_app(settings=settings, service=svc))
+
+    # First press fetches capped 10 km superset
+    r1 = client.post(
+        "/api/suggest",
+        json={"lat": 37.7749, "lng": -122.4194, "radius_km": 5.0, "available_minutes": 60},
+    )
+    assert r1.status_code == 200
+    assert len(provider.calls) == 1
+
+    # Shifted 5 km away with 2 km radius (inside 10 km circle, but 0 downtown places are within 2 km)
+    sub_payload = {"lat": 37.8200, "lng": -122.4194, "radius_km": 2.0, "available_minutes": 60}
+    r2 = client.post("/api/suggest", json=sub_payload)
+    assert r2.status_code == 200
+    assert r2.json()["activity"]["place_id"] == "sub_1"
+    assert len(provider.calls) == 2
+    assert provider.calls[1][2] == 2.0
+
+    # Repeat press at sub-area hits the uncapped 2 km cache with 0 extra calls
+    r3 = client.post("/api/suggest", json=sub_payload)
+    assert r3.status_code == 200
+    assert len(provider.calls) == 2

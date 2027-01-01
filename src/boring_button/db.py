@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS fetched_areas (
     lat REAL NOT NULL,
     lng REAL NOT NULL,
     radius_km REAL NOT NULL,
+    is_capped INTEGER NOT NULL DEFAULT 0,
     fetched_at TEXT NOT NULL
 );
 
@@ -232,15 +233,53 @@ class Database:
                 (cache_key, json.dumps(place_ids), _utc_now()),
             )
 
-    def record_fetched_area(self, source: str, lat: float, lng: float, radius_km: float) -> None:
+    def record_fetched_area(
+        self,
+        source: str,
+        lat: float,
+        lng: float,
+        radius_km: float,
+        is_capped: bool = False,
+    ) -> None:
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO fetched_areas (source, lat, lng, radius_km, fetched_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO fetched_areas (source, lat, lng, radius_km, is_capped, fetched_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (source, lat, lng, radius_km, _utc_now()),
+                (source, lat, lng, radius_km, 1 if is_capped else 0, _utc_now()),
             )
+
+    def area_coverage(
+        self,
+        source: str,
+        lat: float,
+        lng: float,
+        radius_km: float,
+        ttl_hours: float = 168.0,
+    ) -> tuple[bool, bool]:
+        """Return (is_covered, capped_only) for fresh fetched circles containing (lat, lng, radius_km)."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=ttl_hours)).isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT lat, lng, radius_km, is_capped
+                FROM fetched_areas
+                WHERE source = ? AND fetched_at >= ?
+                ORDER BY id DESC
+                LIMIT 100
+                """,
+                (source, cutoff),
+            ).fetchall()
+
+        covered_capped = False
+        for row in rows:
+            center_dist = haversine_km(lat, lng, float(row["lat"]), float(row["lng"]))
+            if center_dist + radius_km <= float(row["radius_km"]) + 1e-6:
+                if not row["is_capped"]:
+                    return True, False
+                covered_capped = True
+        return (True, True) if covered_capped else (False, False)
 
     def is_area_covered(
         self,
@@ -251,24 +290,7 @@ class Database:
         ttl_hours: float = 168.0,
     ) -> bool:
         """Return True if a fresh fetched circle geometrically contains (lat, lng, radius_km)."""
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=ttl_hours)).isoformat()
-        with self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT lat, lng, radius_km
-                FROM fetched_areas
-                WHERE source = ? AND fetched_at >= ?
-                ORDER BY id DESC
-                LIMIT 100
-                """,
-                (source, cutoff),
-            ).fetchall()
-
-        for row in rows:
-            center_dist = haversine_km(lat, lng, float(row["lat"]), float(row["lng"]))
-            if center_dist + radius_km <= float(row["radius_km"]) + 1e-6:
-                return True
-        return False
+        return self.area_coverage(source, lat, lng, radius_km, ttl_hours=ttl_hours)[0]
 
     def get_nearby_activities(
         self,

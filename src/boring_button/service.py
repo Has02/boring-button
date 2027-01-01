@@ -80,7 +80,7 @@ class BoringButtonService:
             ]
 
         # Spatial cache check: reuse SQLite activities if a fresh superset circle covers this request
-        covered = self.db.is_area_covered(
+        covered, capped_only = self.db.area_coverage(
             source=self.source_mode,
             lat=req.lat,
             lng=req.lng,
@@ -98,9 +98,12 @@ class BoringButtonService:
                 ttl_hours=ttl_hours,
             )
 
-        if not covered:
-            # Fetch a superset radius so radius slider tweaks & nearby moves reuse this single call
-            fetch_radius_km = query_radius_km
+        in_radius_count = sum(1 for act, _ in cached_with_age if (act.distance_km or 0.0) <= req.radius_km)
+        needs_subarea_refetch = covered and capped_only and in_radius_count < 5
+
+        if not covered or needs_subarea_refetch:
+            # Use exact req.radius_km when refilling a sparse sub-area of a capped 20-result superset
+            fetch_radius_km = req.radius_km if needs_subarea_refetch else query_radius_km
             fresh = await self.provider.search_nearby(
                 lat=req.lat,
                 lng=req.lng,
@@ -109,8 +112,23 @@ class BoringButtonService:
             )
             if fresh:
                 self.db.upsert_activities(fresh)
-                self.db.record_fetched_area(self.source_mode, req.lat, req.lng, fetch_radius_km)
-            cached_with_age = [(act, 0.0) for act in fresh]
+                self.db.record_fetched_area(
+                    self.source_mode,
+                    req.lat,
+                    req.lng,
+                    fetch_radius_km,
+                    is_capped=len(fresh) >= 20,
+                )
+            if needs_subarea_refetch:
+                cached_with_age = self.db.get_nearby_activities(
+                    source=self.source_mode,
+                    lat=req.lat,
+                    lng=req.lng,
+                    radius_km=query_radius_km,
+                    ttl_hours=ttl_hours,
+                )
+            else:
+                cached_with_age = [(act, 0.0) for act in fresh]
 
         # Recompute exact distances and evaluate open_now locally from regularOpeningHours
         enriched: list[Activity] = []
