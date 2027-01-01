@@ -20,7 +20,7 @@ from .models import (
 from .recommender import VIBES
 from .service import BoringButtonService, NoCandidatesError
 
-STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def create_app(
