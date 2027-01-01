@@ -244,7 +244,7 @@ body {
 
 .geocode-dropdown {
   position: absolute;
-  top: 72px;
+  top: calc(100% + 4px);
   left: 0;
   right: 0;
   z-index: 20;
