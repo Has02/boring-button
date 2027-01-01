@@ -457,3 +457,23 @@ def test_capped_superset_refetches_sparse_subarea_once(tmp_path: Path) -> None:
     r3 = client.post("/api/suggest", json=sub_payload)
     assert r3.status_code == 200
     assert len(provider.calls) == 2
+
+    # Empty sub-area returning [] still records uncapped coverage so repeats do not re-hit Google
+    class EmptySubareaProvider(CappedProvider):
+        async def search_nearby(self, lat: float, lng: float, radius_km: float, available_minutes: int) -> list[Activity]:
+            if radius_km < 10.0:
+                self.calls.append((lat, lng, radius_km))
+                return []
+            return await super().search_nearby(lat, lng, radius_km, available_minutes)
+
+    empty_provider = EmptySubareaProvider()
+    empty_settings = Settings(
+        google_places_api_key="fake-key",
+        boring_button_db_path=str(tmp_path / "empty_sub.db"),
+        boring_button_min_fetch_radius_km=10.0,
+    )
+    empty_client = TestClient(create_app(settings=empty_settings, service=BoringButtonService(settings=empty_settings, provider=empty_provider)))
+    assert empty_client.post("/api/suggest", json={"lat": 37.7749, "lng": -122.4194, "radius_km": 5.0, "available_minutes": 60}).status_code == 200
+    assert empty_client.post("/api/suggest", json=sub_payload).status_code == 200
+    assert empty_client.post("/api/suggest", json=sub_payload).status_code == 200
+    assert len(empty_provider.calls) == 2

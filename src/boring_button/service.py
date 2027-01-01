@@ -112,13 +112,13 @@ class BoringButtonService:
             )
             if fresh:
                 self.db.upsert_activities(fresh)
-                self.db.record_fetched_area(
-                    self.source_mode,
-                    req.lat,
-                    req.lng,
-                    fetch_radius_km,
-                    is_capped=len(fresh) >= 20,
-                )
+            self.db.record_fetched_area(
+                self.source_mode,
+                req.lat,
+                req.lng,
+                fetch_radius_km,
+                is_capped=len(fresh) >= 20,
+            )
             if needs_subarea_refetch:
                 cached_with_age = self.db.get_nearby_activities(
                     source=self.source_mode,
